@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useEEGStore } from '../store/eeg';
 import { Recording } from '../types';
 
@@ -7,6 +7,8 @@ const CHANNEL_NAMES: Record<string, string> = {
   C3: '左中央', C4: '右中央', P3: '左顶', P4: '右顶',
   O1: '左枕', O2: '右枕'
 };
+
+const SPEED_OPTIONS = [0.5, 0.75, 1, 1.5, 2, 3];
 
 const formatDuration = (seconds: number): string => {
   const mins = Math.floor(seconds / 60);
@@ -39,6 +41,10 @@ export const RecordingPanel: React.FC = () => {
     setPlaybackTime,
     togglePlayback,
     setPlaybackPlaying,
+    setPlaybackSpeed,
+    setLoopRange,
+    toggleLooping,
+    resetLoop,
     selectedChannel,
   } = useEEGStore();
 
@@ -47,6 +53,9 @@ export const RecordingPanel: React.FC = () => {
   const [elapsedTime, setElapsedTime] = useState(0);
   const timerRef = useRef<number | null>(null);
   const playbackTimerRef = useRef<number | null>(null);
+  const progressBarRef = useRef<HTMLDivElement>(null);
+  const [draggingHandle, setDraggingHandle] = useState<'start' | 'end' | null>(null);
+  const [showSpeedMenu, setShowSpeedMenu] = useState(false);
 
   useEffect(() => {
     if (isRecording) {
@@ -70,13 +79,20 @@ export const RecordingPanel: React.FC = () => {
       playbackTimerRef.current = window.setInterval(() => {
         const { playbackState, activeRecording, setPlaybackTime, setPlaybackPlaying } = useEEGStore.getState();
         if (!activeRecording) return;
-        const newTime = playbackState.currentTime + 0.1;
-        if (newTime >= activeRecording.duration) {
+        const step = 0.1 * playbackState.playbackSpeed;
+        let newTime = playbackState.currentTime + step;
+
+        if (playbackState.isLooping && playbackState.loopStart !== null && playbackState.loopEnd !== null) {
+          if (newTime >= playbackState.loopEnd) {
+            newTime = playbackState.loopStart;
+          }
+        } else if (newTime >= activeRecording.duration) {
           setPlaybackTime(activeRecording.duration);
           setPlaybackPlaying(false);
-        } else {
-          setPlaybackTime(newTime);
+          return;
         }
+
+        setPlaybackTime(newTime);
       }, 100);
     } else {
       if (playbackTimerRef.current) {
@@ -87,7 +103,7 @@ export const RecordingPanel: React.FC = () => {
     return () => {
       if (playbackTimerRef.current) clearInterval(playbackTimerRef.current);
     };
-  }, [playbackState.isPlaying, activeRecording]);
+  }, [playbackState.isPlaying, playbackState.playbackSpeed, playbackState.isLooping, playbackState.loopStart, playbackState.loopEnd, activeRecording]);
 
   const handleStartRecording = () => {
     startRecording();
@@ -123,13 +139,67 @@ export const RecordingPanel: React.FC = () => {
   };
 
   const handleProgressClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!activeRecording) return;
+    if (!activeRecording || draggingHandle) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const percentage = Math.max(0, Math.min(1, x / rect.width));
     const time = percentage * activeRecording.duration;
     setPlaybackTime(time);
   };
+
+  const getTimeFromMouseEvent = useCallback((e: MouseEvent | React.MouseEvent) => {
+    if (!progressBarRef.current || !activeRecording) return null;
+    const rect = progressBarRef.current.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const percentage = Math.max(0, Math.min(1, x / rect.width));
+    return percentage * activeRecording.duration;
+  }, [activeRecording]);
+
+  useEffect(() => {
+    if (!draggingHandle) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const time = getTimeFromMouseEvent(e);
+      if (time === null) return;
+      const { playbackState, setLoopRange } = useEEGStore.getState();
+      if (!playbackState.isLooping) {
+        setLoopRange(0, time);
+        const store = useEEGStore.getState();
+        store.playbackState = { ...store.playbackState, isLooping: true, loopStart: 0, loopEnd: time };
+      } else if (draggingHandle === 'start') {
+        const end = playbackState.loopEnd ?? activeRecording!.duration;
+        setLoopRange(Math.min(time, end - 0.5), end);
+      } else {
+        const start = playbackState.loopStart ?? 0;
+        setLoopRange(start, Math.max(time, start + 0.5));
+      }
+    };
+
+    const handleMouseUp = () => {
+      setDraggingHandle(null);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [draggingHandle, getTimeFromMouseEvent, activeRecording]);
+
+  const loopStartPercent = playbackState.loopStart !== null && activeRecording
+    ? (playbackState.loopStart / activeRecording.duration) * 100
+    : 0;
+  const loopEndPercent = playbackState.loopEnd !== null && activeRecording
+    ? (playbackState.loopEnd / activeRecording.duration) * 100
+    : 100;
+  const progressPercent = activeRecording
+    ? (playbackState.currentTime / activeRecording.duration) * 100
+    : 0;
+
+  const effectiveEnd = playbackState.isLooping && playbackState.loopEnd !== null
+    ? playbackState.loopEnd
+    : activeRecording?.duration ?? 0;
 
   return (
     <div style={{ padding: '16px', background: '#fff', borderRadius: '12px', margin: '16px', boxShadow: '0 2px 8px rgba(0,0,0,0.06)' }}>
@@ -278,6 +348,7 @@ export const RecordingPanel: React.FC = () => {
 
             <div style={{ flex: 1 }}>
               <div
+                ref={progressBarRef}
                 onClick={handleProgressClick}
                 style={{
                   height: '8px',
@@ -285,40 +356,209 @@ export const RecordingPanel: React.FC = () => {
                   borderRadius: '4px',
                   cursor: 'pointer',
                   position: 'relative',
-                  overflow: 'hidden',
+                  userSelect: 'none',
                 }}
               >
+                {playbackState.isLooping && playbackState.loopStart !== null && playbackState.loopEnd !== null && (
+                  <div style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: `${loopStartPercent}%`,
+                    width: `${loopEndPercent - loopStartPercent}%`,
+                    height: '100%',
+                    background: 'rgba(255, 152, 0, 0.35)',
+                    borderRadius: '4px',
+                    pointerEvents: 'none',
+                  }} />
+                )}
                 <div
                   style={{
                     height: '100%',
                     background: '#1565c0',
-                    width: `${(playbackState.currentTime / activeRecording.duration) * 100}%`,
+                    width: `${progressPercent}%`,
                     borderRadius: '4px',
                     transition: 'width 0.1s linear',
+                    position: 'relative',
+                    zIndex: 1,
                   }}
                 />
+                {playbackState.isLooping && playbackState.loopStart !== null && (
+                  <div
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      setDraggingHandle('start');
+                    }}
+                    style={{
+                      position: 'absolute',
+                      top: '50%',
+                      left: `${loopStartPercent}%`,
+                      transform: 'translate(-50%, -50%)',
+                      width: '14px',
+                      height: '14px',
+                      background: '#ff9800',
+                      border: '2px solid #fff',
+                      borderRadius: '50%',
+                      cursor: 'ew-resize',
+                      zIndex: 3,
+                      boxShadow: '0 1px 4px rgba(0,0,0,0.3)',
+                    }}
+                  />
+                )}
+                {playbackState.isLooping && playbackState.loopEnd !== null && (
+                  <div
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      setDraggingHandle('end');
+                    }}
+                    style={{
+                      position: 'absolute',
+                      top: '50%',
+                      left: `${loopEndPercent}%`,
+                      transform: 'translate(-50%, -50%)',
+                      width: '14px',
+                      height: '14px',
+                      background: '#ff9800',
+                      border: '2px solid #fff',
+                      borderRadius: '50%',
+                      cursor: 'ew-resize',
+                      zIndex: 3,
+                      boxShadow: '0 1px 4px rgba(0,0,0,0.3)',
+                    }}
+                  />
+                )}
               </div>
-              <input
-                type="range"
-                min="0"
-                max={activeRecording.duration}
-                step="0.1"
-                value={playbackState.currentTime}
-                onChange={handleSeek}
-                style={{
-                  width: '100%',
-                  marginTop: '4px',
-                  opacity: 0,
-                  position: 'absolute',
-                  pointerEvents: 'none',
-                }}
-              />
             </div>
 
             <span style={{ fontSize: '12px', color: '#666', minWidth: '70px', textAlign: 'right' }}>
-              {formatDuration(playbackState.currentTime)} / {formatDuration(activeRecording.duration)}
+              {formatDuration(playbackState.currentTime)} / {formatDuration(effectiveEnd)}
             </span>
           </div>
+
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            marginBottom: '10px',
+          }}>
+            <div style={{ position: 'relative', display: 'inline-block' }}>
+              <button
+                onClick={() => setShowSpeedMenu(!showSpeedMenu)}
+                style={{
+                  padding: '4px 10px',
+                  background: playbackState.playbackSpeed !== 1 ? '#1565c0' : '#fff',
+                  color: playbackState.playbackSpeed !== 1 ? '#fff' : '#1565c0',
+                  border: '1px solid #90caf9',
+                  borderRadius: '4px',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  minWidth: '48px',
+                }}
+              >
+                {playbackState.playbackSpeed}x
+              </button>
+              {showSpeedMenu && (
+                <div style={{
+                  position: 'absolute',
+                  bottom: '100%',
+                  left: 0,
+                  marginBottom: '4px',
+                  background: '#fff',
+                  border: '1px solid #e0e0e0',
+                  borderRadius: '6px',
+                  boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+                  zIndex: 10,
+                  overflow: 'hidden',
+                }}>
+                  {SPEED_OPTIONS.map((speed) => (
+                    <button
+                      key={speed}
+                      onClick={() => {
+                        setPlaybackSpeed(speed);
+                        setShowSpeedMenu(false);
+                      }}
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        padding: '6px 16px',
+                        background: speed === playbackState.playbackSpeed ? '#e3f2fd' : 'transparent',
+                        color: speed === playbackState.playbackSpeed ? '#1565c0' : '#333',
+                        border: 'none',
+                        fontSize: '12px',
+                        fontWeight: speed === playbackState.playbackSpeed ? 600 : 400,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                        whiteSpace: 'nowrap',
+                      }}
+                      onMouseEnter={(e) => {
+                        if (speed !== playbackState.playbackSpeed) e.currentTarget.style.background = '#f5f5f5';
+                      }}
+                      onMouseLeave={(e) => {
+                        if (speed !== playbackState.playbackSpeed) e.currentTarget.style.background = 'transparent';
+                      }}
+                    >
+                      {speed}x
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <button
+              onClick={toggleLooping}
+              style={{
+                padding: '4px 10px',
+                background: playbackState.isLooping ? '#ff9800' : '#fff',
+                color: playbackState.isLooping ? '#fff' : '#ff9800',
+                border: `1px solid ${playbackState.isLooping ? '#ff9800' : '#ffb74d'}`,
+                borderRadius: '4px',
+                fontSize: '11px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+              }}
+            >
+              🔁 区间循环
+            </button>
+
+            {playbackState.isLooping && (
+              <button
+                onClick={resetLoop}
+                style={{
+                  padding: '4px 8px',
+                  background: '#fff',
+                  color: '#999',
+                  border: '1px solid #e0e0e0',
+                  borderRadius: '4px',
+                  fontSize: '11px',
+                  cursor: 'pointer',
+                }}
+              >
+                清除区间
+              </button>
+            )}
+          </div>
+
+          {playbackState.isLooping && playbackState.loopStart !== null && playbackState.loopEnd !== null && (
+            <div style={{
+              fontSize: '11px',
+              color: '#e65100',
+              marginBottom: '8px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+            }}>
+              <span>循环区间:</span>
+              <span style={{ fontWeight: 600 }}>{formatDuration(playbackState.loopStart)}</span>
+              <span>→</span>
+              <span style={{ fontWeight: 600 }}>{formatDuration(playbackState.loopEnd)}</span>
+              <span style={{ color: '#999' }}>({formatDuration(playbackState.loopEnd - playbackState.loopStart)})</span>
+              <span style={{ color: '#999', fontSize: '10px' }}>拖拽橙色手柄调整区间</span>
+            </div>
+          )}
 
           {playbackState.currentFrame && (
             <div style={{

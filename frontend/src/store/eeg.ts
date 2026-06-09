@@ -47,6 +47,10 @@ interface EEGState {
   setPlaybackTime: (time: number) => void;
   togglePlayback: () => void;
   setPlaybackPlaying: (playing: boolean) => void;
+  setPlaybackSpeed: (speed: number) => void;
+  setLoopRange: (start: number | null, end: number | null) => void;
+  toggleLooping: () => void;
+  resetLoop: () => void;
 }
 
 export const useEEGStore = create<EEGState>((set, get) => ({
@@ -66,6 +70,10 @@ export const useEEGStore = create<EEGState>((set, get) => ({
     isPlaying: false,
     currentTime: 0,
     currentFrame: null,
+    playbackSpeed: 1,
+    loopStart: null,
+    loopEnd: null,
+    isLooping: false,
   },
   setEEGData: (d) => set({ eegData: d }),
   setChannel: (c) => set({ selectedChannel: c }),
@@ -135,6 +143,10 @@ export const useEEGStore = create<EEGState>((set, get) => ({
         isPlaying: false,
         currentTime: 0,
         currentFrame: recording.frames[0],
+        playbackSpeed: 1,
+        loopStart: null,
+        loopEnd: null,
+        isLooping: false,
       },
       eegData: recording.frames[0].eeg,
       bandPower: recording.frames[0].bands,
@@ -149,6 +161,10 @@ export const useEEGStore = create<EEGState>((set, get) => ({
         isPlaying: false,
         currentTime: 0,
         currentFrame: null,
+        playbackSpeed: 1,
+        loopStart: null,
+        loopEnd: null,
+        isLooping: false,
       },
     });
   },
@@ -190,6 +206,55 @@ export const useEEGStore = create<EEGState>((set, get) => ({
       playbackState: {
         ...get().playbackState,
         isPlaying: playing,
+      },
+    });
+  },
+  setPlaybackSpeed: (speed) => {
+    set({
+      playbackState: {
+        ...get().playbackState,
+        playbackSpeed: speed,
+      },
+    });
+  },
+  setLoopRange: (start, end) => {
+    set({
+      playbackState: {
+        ...get().playbackState,
+        loopStart: start,
+        loopEnd: end,
+      },
+    });
+  },
+  toggleLooping: () => {
+    const { playbackState } = get();
+    if (playbackState.isLooping) {
+      set({
+        playbackState: {
+          ...playbackState,
+          isLooping: false,
+          loopStart: null,
+          loopEnd: null,
+        },
+      });
+    } else {
+      set({
+        playbackState: {
+          ...playbackState,
+          isLooping: true,
+          loopStart: playbackState.loopStart ?? 0,
+          loopEnd: playbackState.loopEnd ?? get().activeRecording?.duration ?? 0,
+        },
+      });
+    }
+  },
+  resetLoop: () => {
+    set({
+      playbackState: {
+        ...get().playbackState,
+        loopStart: null,
+        loopEnd: null,
+        isLooping: false,
       },
     });
   },

@@ -41,4 +41,8 @@ export interface PlaybackState {
   isPlaying: boolean;
   currentTime: number;
   currentFrame: RecordingFrame | null;
+  playbackSpeed: number;
+  loopStart: number | null;
+  loopEnd: number | null;
+  isLooping: boolean;
 }
